@@ -250,6 +250,9 @@ pub(super) fn new_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs
 enum Place {
     Recent,
     Browse,
+    /// Files on another computer through ssh; the browser has none.
+    #[cfg(not(target_arch = "wasm32"))]
+    SshServer,
 }
 
 /// Shows `add` as a page's own list of places beside its content (Open's places, Export's tasks): its rows take the
@@ -268,7 +271,10 @@ pub(super) fn in_places<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage) {
     Row::new().fill_width().show(ui, |ui, _| {
         Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
+            #[cfg(target_arch = "wasm32")]
             let places = [Place::Recent, Place::Browse];
+            #[cfg(not(target_arch = "wasm32"))]
+            let places = [Place::Recent, Place::Browse, Place::SshServer];
             let source = keyed(&places, |place: &Place| *place);
             let shown = in_places(ui, |ui| {
                 List::new(tl!("Open from"))
@@ -280,11 +286,17 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
                     .show_items(ui, &source, &mut |place, _| match place {
                         Place::Recent => ListRow::new(tl!("Recent")).icon(Icon::Recent.id().into()),
                         Place::Browse => ListRow::new(tl!("Browse")).icon(Icon::OpenFolder.id().into()),
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Place::SshServer => ListRow::new(tl!("SSH Server")).icon(Icon::OpenFolder.id().into()),
                     })
             });
             for event in shown.events {
                 if matches!(event, CollectionEvent::Activate(Place::Browse)) {
                     let _ = app.run("app.openDialog", json!({}));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if matches!(event, CollectionEvent::Activate(Place::SshServer)) {
+                    let _ = app.run("app.openRemoteDialog", json!({}));
                 }
             }
             if app.session.recovery_dir.is_some() && clicked(&Button::new(tl!("Recover Unsaved Presentations")).show(ui)) {

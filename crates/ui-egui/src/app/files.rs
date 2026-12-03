@@ -828,6 +828,15 @@ impl SlideApp {
             self.save_settled(uid, outcome.clone());
             return outcome;
         };
+        // A file on another computer uploads in the background ([`crate::saving`]); its answer
+        // settles this save through `poll_saving`.
+        if d.path.as_deref().is_some_and(deckcraft_engine::io::is_remote) {
+            return if self.save_remote_in_background(uid, false, false) {
+                SaveOutcome::Pending
+            } else {
+                self.file_failure("The presentation couldn't be uploaded".into())
+            };
+        }
         let snapshot = d.doc.clone();
         let mut own = d.path.clone();
         let title = d.title();

@@ -35,6 +35,7 @@ mod photo_album;
 /// Preferences drafts and their nested AutoCorrect transaction.
 pub(crate) mod preferences;
 mod protocol_fields;
+pub(crate) mod remote;
 mod replace_fonts;
 mod reuse_slides;
 mod size_position;
@@ -98,6 +99,8 @@ pub(crate) struct DialogState {
     /// The agent settings restored when Preferences closes with Cancel.
     #[cfg(not(target_arch = "wasm32"))]
     pub agents_opening: Option<craft::automation::agents::AgentSettings>,
+    /// The save a question about a file changed on the server answers for.
+    pub remote_change: Option<remote::RemoteChange>,
 }
 
 /// An opener's dialog key and seed parameters.
@@ -171,6 +174,8 @@ pub(crate) const FORMS: &[(&str, FormSpec)] = &[
     ("photoAlbum", FormSpec { each_pass: Some(photo_album::each_pass), ..FormSpec::new(photo_album::open, photo_album::finish, true) }),
     ("chartData", FormSpec::new(chart_data::open, chart_data::finish, true)),
     ("reuseSlides", FormSpec::new(reuse_slides::open, reuse_slides::finish, true)),
+    ("openRemote", FormSpec::new(remote::open, remote::finish_open, false)),
+    ("remoteChanged", FormSpec::new(remote::open_changed, remote::finish_changed, true)),
 ];
 
 fn form(key: &str) -> Option<&'static FormSpec> {

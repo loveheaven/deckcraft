@@ -3,10 +3,50 @@
 //! Every such read and write goes through [`read_file`] and [`write_file`], so the automation
 //! roots ([`crate::file_access`]) are checked in one place. A command module that called
 //! `std::fs` itself would bypass them; a test in `file_access` keeps that from happening.
+//!
+//! A path `ssh://…` is a file on another computer ([`crate::remote`]), read and written through
+//! the system's `ssh`. It is outside every automation root, so it is refused while roots are in
+//! force.
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::remote::is_remote;
+
+/// Is `path` a file on another computer? Never in the browser, which has no `ssh`.
+#[cfg(target_arch = "wasm32")]
+pub fn is_remote(_path: &str) -> bool {
+    false
+}
+
+/// A file on another computer may only be reached by the person at the keyboard, never by
+/// automation confined to its folders.
+fn check_remote(path: &str) -> Result<crate::remote::RemotePath, String> {
+    if cfg!(target_arch = "wasm32") {
+        return Err(format!("{path}: files on other computers can't be opened in the browser"));
+    }
+    if crate::file_access::current().is_some() {
+        return Err(format!("automation path rejected: a file on another computer is outside the automation roots: {path}"));
+    }
+    crate::remote::RemotePath::parse(path)
+}
+
+/// The bytes of the file on another computer at `path` (`ssh://…`), with its stamp there.
+pub fn read_remote(path: &str) -> Result<crate::remote::Fetched, String> {
+    crate::remote::read(&check_remote(path)?)
+}
+
+/// Write `bytes` to the file on another computer at `path` (`ssh://…`); with `expect`, only while
+/// it still has that stamp. Returns the new stamp.
+pub fn write_remote(path: &str, bytes: &[u8], expect: Option<&str>) -> Result<Option<String>, crate::remote::RemoteError> {
+    let target = check_remote(path).map_err(crate::remote::RemoteError::Failed)?;
+    crate::remote::write(&target, bytes, expect)
+}
 
 /// The bytes of the file at `path`, inside the automation read root when there is one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
+    if is_remote(path) {
+        return read_remote(path).map(|f| f.bytes);
+    }
     read_file_with(
         path,
         |path| std::fs::metadata(path).map(|metadata| (metadata.is_file(), metadata.len())).map_err(|error| error.to_string()),
@@ -29,6 +69,9 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    if is_remote(path) {
+        return write_remote(path, bytes, None).map(drop).map_err(|e| e.to_string());
+    }
     crate::file_access::check_write(path)?;
     let err = |e: std::io::Error| format!("{path}: {e}");
 
@@ -73,6 +116,10 @@ pub fn write_file(path: &str, _bytes: &[u8]) -> Result<(), String> {
 /// automation read root, so File › Info doesn't reveal files the agent may not read).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn file_len(path: &str) -> Option<u64> {
+    // Asking a server would mean a connection each time File › Info is drawn.
+    if is_remote(path) {
+        return None;
+    }
     crate::file_access::check_read(path).ok()?;
     std::fs::metadata(path).ok().map(|m| m.len())
 }
@@ -108,6 +155,20 @@ fn check_read_size(path: &str, len: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Automation confined to its folders can't reach another computer, and nothing is run trying.
+    #[test]
+    fn remote_files_are_outside_the_automation_roots() {
+        let dir = std::env::temp_dir().join(format!("deckcraft_io_remote_roots_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let roots = crate::file_access::AutomationRoots::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).unwrap().unwrap();
+        let path = "ssh://localhost/tmp/a.pptx";
+        crate::file_access::confine(Some(&roots), || {
+            assert!(read_file(path).unwrap_err().contains("outside the automation roots"));
+            assert!(write_file(path, b"x").unwrap_err().contains("outside the automation roots"));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn read_file_rejects_directory() {

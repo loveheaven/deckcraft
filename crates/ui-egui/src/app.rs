@@ -190,6 +190,7 @@ impl SlideApp {
             media: media::MediaHost::new(audio_out),
             status: None,
             opening: None,
+            saving: None,
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
@@ -396,6 +397,7 @@ impl SlideApp {
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();
+            self.poll_saving();
             #[cfg(not(target_arch = "wasm32"))]
             updates_ui::tick(self, ctx);
             self.take_file_answers();
@@ -489,6 +491,7 @@ impl SlideApp {
     fn shell_body_end(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.opening_ui(ui);
+        self.saving_ui(ui);
         // PLAN: assumed doc_window::show(&mut SlideApp, &mut Ui) (shell-w3)
         doc_window::show(self, ui);
         toast::note_missing_fonts(self);

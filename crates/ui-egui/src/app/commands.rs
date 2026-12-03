@@ -306,6 +306,12 @@ impl SlideApp {
                 return Ok(self.language_state());
             }
             "app.openDialog" => self.pick_and_open(),
+            "app.openRemoteDialog" => {
+                if !self.host.files().can_pick() {
+                    return Err("opening a file on another computer needs the desktop app".into());
+                }
+                self.open_dialog("openRemote", json!({}));
+            }
             "app.forgetRecent" => {
                 let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;
                 if !self.ui.recent.iter().any(|recent| recent == path) {

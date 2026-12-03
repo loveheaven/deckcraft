@@ -6109,8 +6109,13 @@ fn background_loads_are_adopted_through_a_command() {
     replay.execute(&id, &params).unwrap();
     assert_eq!(replay.doc().unwrap().doc.slides.len(), 2);
     // A token staged for another path is not taken for this one.
-    let other =
-        s.stage_loaded(cmd::file::LoadedFile { path: "/elsewhere.pptx".into(), doc: Default::default(), native: true, damaged: Default::default() });
+    let other = s.stage_loaded(cmd::file::LoadedFile {
+        path: "/elsewhere.pptx".into(),
+        doc: Default::default(),
+        native: true,
+        damaged: Default::default(),
+        stamp: None,
+    });
     s.execute("file.adopt", &json!({"path": path, "token": other})).unwrap();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 2);
     assert!(s.execute("file.adopt", &json!({})).is_err());
@@ -8372,6 +8377,29 @@ fn shape_adjust_and_quick_style_reject_invalid_index() {
     assert_eq!(s.doc().unwrap().shape(id).unwrap().geom, before.geom);
     assert_eq!(s.doc().unwrap().shape(id).unwrap().style, before.style);
     s.execute("shape.adjust", &json!({"value": 0.4})).unwrap();
+}
+
+/// A file opened from another computer keeps its stamp there, so Save can tell whether someone
+/// else changed it; and a save that finishes after more edits marks saved only what it uploaded.
+#[test]
+fn a_remote_save_marks_saved_what_it_uploaded() {
+    let mut s = Session::new();
+    let path = "ssh://box/~/deck.pptx";
+    let loaded =
+        cmd::file::LoadedFile { path: path.into(), doc: Default::default(), native: true, damaged: Default::default(), stamp: Some("10 1".into()) };
+    let token = s.stage_loaded(loaded);
+    s.execute("file.adopt", &json!({"path": path, "token": token})).unwrap();
+    assert_eq!(s.doc().unwrap().remote_stamp.as_deref(), Some("10 1"));
+    s.execute("slide.new", &json!({})).unwrap();
+    let job = cmd::file::remote_save(&s, None, None, false).unwrap();
+    assert!(cmd::file::remote_save(&s, Some("/tmp/deck.pptx"), None, false).is_none(), "a local path is saved in place");
+    // An edit while the upload runs.
+    s.execute("slide.new", &json!({})).unwrap();
+    assert!(cmd::file::finish_remote_save(&mut s, &job, Some("20 2".into())));
+    let st = s.doc().unwrap();
+    assert!(st.is_dirty(), "the edit made during the upload is still unsaved");
+    assert_eq!(st.saved_doc.slides.len() + 1, st.doc.slides.len());
+    assert_eq!((st.path.as_deref(), st.remote_stamp.as_deref()), (Some(path), Some("20 2")));
 }
 
 #[test]

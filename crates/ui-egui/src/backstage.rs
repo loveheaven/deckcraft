@@ -277,7 +277,8 @@ fn act(app: &mut SlideApp, nav: Nav, current: Page) -> Option<Page> {
             }
             app.save();
             let saved = app.session.active().is_some_and(|d| !d.is_dirty());
-            if saved || web { None } else { Some(current) }
+            // An upload to another computer shows its own progress window over the presentation.
+            if saved || web || app.saving.is_some() { None } else { Some(current) }
         }
         Nav::Close => {
             app.close_presentation();

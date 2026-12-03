@@ -44,6 +44,7 @@ pub mod presenter;
 /// Presenter content shared with the browser popup.
 pub mod presenter_view;
 pub mod ribbon;
+pub mod saving;
 pub mod settings;
 pub mod show;
 pub mod sorter;
@@ -230,6 +231,8 @@ pub struct SlideApp {
     pub status: Option<(String, f64)>,
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
+    /// A presentation being written to a file on another computer, with its progress window.
+    pub saving: Option<saving::Saving>,
     fonts_noted: std::collections::HashSet<u64>,
     /// Frame and picture rendering measurements.
     pub perf: Perf,

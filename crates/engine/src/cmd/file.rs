@@ -22,7 +22,15 @@ pub fn specs() -> Vec<CommandSpec> {
             new
         ),
         cmd!(query "file.templates", "Starter Templates", [], None, "{} → [{name, summary, theme, slides}]", always, templates),
-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path}", always, open),
+        cmd!(
+            noundo "file.open",
+            "Open…",
+            ["File"],
+            Some("Cmd+O"),
+            "{path} (a local path, or ssh://[user@]host[:port]/path (or /~/path) for a file on another computer, read through the system's ssh with its config, keys and agent; never a password prompt)",
+            always,
+            open
+        ),
         cmd!(
             noundo "file.adopt",
             "Open",
@@ -33,7 +41,15 @@ pub fn specs() -> Vec<CommandSpec> {
             adopt
         ),
         cmd!(noundo "file.openBytes", "Open Data", [], None, "{name, data: base64}", always, open_bytes),
-        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, format?: deckcraft|pptx}", has_doc, save),
+        cmd!(
+            noundo "file.save",
+            "Save",
+            ["File"],
+            Some("Cmd+S"),
+            "{path?, format?: deckcraft|pptx, overwrite?: bool (an ssh:// file changed on the server since it was opened: replace it anyway)}",
+            has_doc,
+            save
+        ),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, format?}", has_doc, save_as),
         cmd!(noundo "file.saveTemplate", "Save as Template…", ["File"], None, "{path}", has_doc, save_as),
         cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx} → {data: base64}", has_doc, save_bytes_cmd),
@@ -287,11 +303,20 @@ pub struct LoadedFile {
     pub native: bool,
     /// What the file had lost or damaged.
     pub damaged: Damage,
+    /// For a file on another computer (`ssh://…`), its stamp there ([`DocState::remote_stamp`]).
+    pub stamp: Option<String>,
 }
 
-/// Read and parse the presentation at `path`.
+/// Read and parse the presentation at `path`: a local file, or `ssh://[user@]host[:port]/path`
+/// on another computer ([`crate::remote`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_presentation_file(path: &str) -> Result<LoadedFile> {
+    if crate::io::is_remote(path) {
+        let fetched = crate::io::read_remote(path).map_err(EngineError::Other)?;
+        let mut f = loaded_file(path, &fetched.bytes)?;
+        f.stamp = fetched.stamp;
+        return Ok(f);
+    }
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
     loaded_file(path, &bytes)
 }
@@ -302,16 +327,19 @@ pub fn read_presentation_file(path: &str) -> Result<LoadedFile> {
 pub fn loaded_file(path: &str, bytes: &[u8]) -> Result<LoadedFile> {
     let (doc, damaged) = open_checked(path, bytes)?;
     let native = deckcraft_format::sniff(bytes) || deckcraft_pptx::sniff(bytes);
-    Ok(LoadedFile { path: path.to_string(), doc, native, damaged })
+    Ok(LoadedFile { path: path.to_string(), doc, native, damaged, stamp: None })
 }
 
 /// Add a loaded presentation as the active document: the shared end of `file.open` and
 /// `file.adopt`. A damaged file opens as an untitled repaired copy, so Save can't overwrite the
 /// original with the empty media.
 fn adopt_loaded(s: &mut Session, f: LoadedFile) -> Result<Value> {
-    let LoadedFile { path, doc, native, damaged } = f;
+    let LoadedFile { path, doc, native, damaged, stamp } = f;
     let keep_path = native && damaged.is_empty();
     let i = add_opened(s, &path, keep_path.then(|| path.clone()), doc);
+    if keep_path {
+        s.doc_mut()?.remote_stamp = stamp;
+    }
     report_damage(s, &damaged)?;
     let st = s.doc()?;
     Ok(json!({
@@ -591,10 +619,80 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         )));
     }
     let format = outline_format(&path, format);
+    if let Some(job) = remote_save(s, Some(&path), Some(format), bool_or(p, "overwrite", false)) {
+        let saved = job.run().map_err(|e| match e {
+            crate::remote::RemoteError::Changed => EngineError::Other(format!(
+                "{path}: the file was changed on the server since it was opened or last saved. Save with overwrite: true to replace it, or save under another name."
+            )),
+            crate::remote::RemoteError::Failed(e) => EngineError::Other(e),
+        })?;
+        finish_remote_save(s, &job, saved.stamp);
+        return Ok(json!({"path": path, "bytes": saved.bytes}));
+    }
     let bytes = save_bytes(&s.doc()?.doc, format)?;
     write_file(&path, &bytes)?;
     mark_saved(s, Some(path.clone()))?;
+    s.doc_mut()?.remote_stamp = None;
     Ok(json!({"path": path, "bytes": bytes.len()}))
+}
+
+/// A save of a presentation to a file on another computer (`ssh://…`) that can run away from the
+/// session, on a background thread: [`remote_save`] prepares it, [`RemoteSave::run`] encodes and
+/// uploads the presentation as it was then, and [`finish_remote_save`] marks it saved.
+#[derive(Clone, Debug)]
+pub struct RemoteSave {
+    /// The presentation saved ([`DocState::uid`]).
+    pub uid: u64,
+    pub path: String,
+    /// The presentation as it is saved.
+    pub doc: Arc<Presentation>,
+    format: String,
+    /// The stamp the file must still have there; `None` replaces it whatever it is.
+    expect: Option<String>,
+}
+
+/// What a finished [`RemoteSave`] wrote.
+#[derive(Clone, Debug)]
+pub struct RemoteSaved {
+    /// The file's new stamp there.
+    pub stamp: Option<String>,
+    pub bytes: usize,
+}
+
+impl RemoteSave {
+    /// Encode and upload; needs no session.
+    pub fn run(&self) -> std::result::Result<RemoteSaved, crate::remote::RemoteError> {
+        let bytes = save_bytes(&self.doc, &self.format).map_err(|e| crate::remote::RemoteError::Failed(e.to_string()))?;
+        let stamp = crate::io::write_remote(&self.path, &bytes, self.expect.as_deref())?;
+        Ok(RemoteSaved { stamp, bytes: bytes.len() })
+    }
+}
+
+/// The save of the active presentation to `path` (its own file when `None`) in `format` (by the
+/// path's extension when `None`), when that file is on another computer. Saving over its own file
+/// there checks first that nobody else changed it, unless `overwrite`.
+pub fn remote_save(s: &Session, path: Option<&str>, format: Option<&str>, overwrite: bool) -> Option<RemoteSave> {
+    let st = s.active()?;
+    let path = path.map(String::from).or_else(|| st.path.clone()).filter(|p| crate::io::is_remote(p))?;
+    let own = st.path.as_deref() == Some(path.as_str());
+    let expect = if own && !overwrite { st.remote_stamp.clone() } else { None };
+    let format = format.unwrap_or(format_for_path(&path)).to_string();
+    Some(RemoteSave { uid: st.uid, doc: st.doc.clone(), path, format, expect })
+}
+
+/// `job` finished: its presentation, if still open, is saved as it was when the job was prepared
+/// (changes made since stay unsaved), and the file is its own. Returns whether it is still open.
+pub fn finish_remote_save(s: &mut Session, job: &RemoteSave, stamp: Option<String>) -> bool {
+    let Some(st) = s.docs.iter_mut().find(|d| d.uid == job.uid) else { return false };
+    st.saved_doc = job.doc.clone();
+    st.path = Some(job.path.clone());
+    st.remote_stamp = stamp;
+    st.revision += 1;
+    let clean = !st.is_dirty();
+    if clean && let Some(dir) = &s.recovery_dir {
+        crate::recovery::discard(dir, job.uid);
+    }
+    true
 }
 
 fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
@@ -929,12 +1027,20 @@ mod tests {
 }
 
 /// Reads through the common validated transport callbacks and parses the presentation.
-/// Maps transport failures to the engine error type.
+/// Maps transport failures to the engine error type. A file on another computer is read through
+/// [`crate::io::read_remote`] (which confines `ssh://` while automation roots are in force) and
+/// carries its stamp there, so a save can tell someone else changed it.
 pub fn read_presentation_file_with<M, R>(path: &str, metadata: M, read: R) -> crate::Result<LoadedFile>
 where
     M: FnOnce(&str) -> std::result::Result<(bool, u64), String>,
     R: FnOnce(&str) -> std::result::Result<Vec<u8>, String>,
 {
+    if crate::io::is_remote(path) {
+        let fetched = crate::io::read_remote(path).map_err(EngineError::Other)?;
+        let mut f = loaded_file(path, &fetched.bytes)?;
+        f.stamp = fetched.stamp;
+        return Ok(f);
+    }
     let bytes = crate::io::read_file_with(path, metadata, read).map_err(EngineError::Other)?;
     loaded_file(path, &bytes)
 }

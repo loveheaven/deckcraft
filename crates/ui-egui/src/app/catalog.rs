@@ -66,6 +66,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "app.preferences", label: "Preferences…", params: "{}" },
     UiCommand { id: "app.language", label: "Interface Language", params: "{language?: auto|en|de} → {language, current, available}" },
     UiCommand { id: "app.openDialog", label: "Open…", params: "{purpose?}" },
+    UiCommand { id: "app.openRemoteDialog", label: "Open from SSH Server…", params: "{}" },
     UiCommand { id: "app.forgetRecent", label: "Remove from Recent", params: "{path} → {recent: [paths]}" },
     UiCommand { id: "app.insertPictureDialog", label: "Picture from File…", params: "{}" },
     UiCommand { id: "app.smartArtPictureDialog", label: "Insert Picture in Diagram…", params: "{id?, index}" },

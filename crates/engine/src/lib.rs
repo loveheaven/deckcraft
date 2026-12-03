@@ -22,6 +22,7 @@ pub mod keys;
 pub mod links;
 pub mod media_refs;
 pub mod recovery;
+pub mod remote;
 pub mod sample;
 pub mod sounds;
 pub mod spell;
@@ -240,6 +241,9 @@ pub struct DocState {
     /// The presentation and selection between a typed character and the AutoCorrect it set off,
     /// so the command's undo step splits in two and Undo takes back only the correction (#2184).
     pub autocorrected: Option<(Arc<Presentation>, Selection)>,
+    /// For a file on another computer (`ssh://…`), its stamp there when it was opened or last
+    /// saved: a save refuses to replace the file once someone else has changed it.
+    pub remote_stamp: Option<String>,
     /// The slide whose editor's consecutive notes changes share one undo step.
     pub notes_run: Option<SlideId>,
     notes_before: Option<Arc<Presentation>>,
@@ -273,6 +277,7 @@ impl DocState {
             last_duplicate: None,
             auto_list: None,
             autocorrected: None,
+            remote_stamp: None,
             notes_run: None,
             notes_before: None,
         }
