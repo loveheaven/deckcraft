@@ -464,3 +464,97 @@ fn disabling_system_fallback_gates_automatic_family_loads() {
     db.set_system_fallback(false);
     assert!(!db.system_fallback_enabled());
 }
+
+/// `font` with `name` (Windows, Unicode, language `lang`) added as its family name (`name` ID 1):
+/// the font's name in another language. The new `name` table goes at the end of the file.
+fn with_localized_family(font: &[u8], lang: u16, name: &str) -> Vec<u8> {
+    let be16 = |b: &[u8], at: usize| u16::from_be_bytes([b[at], b[at + 1]]);
+    let be32 = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let tables = be16(font, 4) as usize;
+    let rec = (0..tables).map(|i| 12 + 16 * i).find(|&r| &font[r..r + 4] == b"name").unwrap();
+    let (off, len) = (be32(font, rec + 8) as usize, be32(font, rec + 12) as usize);
+    let old = &font[off..off + len];
+    let (count, storage) = (be16(old, 2) as usize, be16(old, 4) as usize);
+    let text: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let mut table = Vec::new();
+    table.extend_from_slice(&0u16.to_be_bytes());
+    table.extend_from_slice(&((count + 1) as u16).to_be_bytes());
+    table.extend_from_slice(&((storage + 12) as u16).to_be_bytes());
+    table.extend_from_slice(&old[6..6 + 12 * count]);
+    let at = (old.len() - storage) as u16;
+    for v in [3u16, 1, lang, 1, text.len() as u16, at] {
+        table.extend_from_slice(&v.to_be_bytes());
+    }
+    table.extend_from_slice(&old[storage..]);
+    table.extend_from_slice(&text);
+    let mut out = font.to_vec();
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
+    let new_off = out.len() as u32;
+    out.extend_from_slice(&table);
+    out[rec + 8..rec + 12].copy_from_slice(&new_off.to_be_bytes());
+    out[rec + 12..rec + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    out
+}
+
+/// A document written on a Chinese computer names Microsoft YaHei "微软雅黑", its Chinese family
+/// name: that finds the installed font, both loaded and through the system font scan, without
+/// listing the Chinese name as another family.
+#[test]
+fn a_family_name_in_another_language_finds_the_font() {
+    let font = with_localized_family(include_bytes!("../tests/fixtures/legacy-regular.ttf"), 0x0804, "测试旧体");
+    let check = |db: &FontDb| {
+        assert!(db.has_family("测试旧体"));
+        let f = db.face("测试旧体", "Regular");
+        assert_eq!(f.family, "DeckCraft Legacy");
+        assert_eq!(db.document_face("测试旧体", "Regular").family, "DeckCraft Legacy", "installed, so not Calibri");
+        assert!(!db.families().iter().any(|n| n == "测试旧体"), "an alias, not a family of its own");
+        assert!(!db.has_family("测试新体"));
+    };
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    assert_eq!(db.add_font(font.clone()), 1);
+    check(&db);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = std::env::temp_dir().join(format!("deckcraft-fonts-localized-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("测试旧体.ttf"), &font).unwrap();
+        let db = FontDb::with_font_dirs(vec![dir.clone()]);
+        db.set_system_fallback(false);
+        check(&db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `-apple-system` and the like, which text pasted from a web page keeps as its font, name the
+/// system's interface font: drawn in a sans-serif interface font, never Calibri.
+#[test]
+fn a_web_page_system_font_name_draws_in_an_interface_font() {
+    assert!(is_css_system_font("-apple-system") && is_css_system_font("BlinkMacSystemFont") && is_css_system_font("'system-ui'"));
+    assert!(!is_css_system_font("Apple System") && !is_css_system_font("Arial"));
+    let db = FontDb::global();
+    let f = db.document_face("-apple-system", "Regular");
+    assert_eq!(f.family, db.face("-apple-system", "Regular").family);
+    if f.family != MISSING_FONT_FAMILY {
+        assert_ne!(f.family, db.face(MISSING_FONT_FAMILY, "Regular").family, "not the missing-font stand-in");
+    }
+}
+
+/// East Asian family names match however Office wrote them: full-width letters ("ＭＳ Ｐゴシック"),
+/// their own script or English; and a Chinese name gets a stand-in of the same kind (serif 宋体,
+/// sans 黑体).
+#[test]
+fn east_asian_family_names_find_a_stand_in_of_the_same_kind() {
+    assert_eq!(cjk_substitutes("ＭＳ Ｐゴシック"), cjk_substitutes("MS PGothic"));
+    assert!(!cjk_substitutes("ＭＳ Ｐゴシック").is_empty());
+    assert_eq!(cjk_substitutes("宋体"), cjk_substitutes("SimSun"));
+    assert_ne!(cjk_substitutes("宋体"), cjk_substitutes("黑体"));
+    assert!(cjk_substitutes("Calibri").is_empty());
+    assert_eq!(cjk_theme_script(Some("zh-CN"), *b"Hani"), Some("Hans"));
+    assert_eq!(cjk_theme_script(Some("zh-TW"), *b"Hani"), Some("Hant"));
+    assert_eq!(cjk_theme_script(Some("ja-JP"), *b"Hani"), Some("Jpan"));
+    assert_eq!(cjk_theme_script(Some("en-US"), *b"Kana"), Some("Jpan"));
+    assert_eq!(cjk_theme_script(None, *b"Latn"), None);
+}

@@ -31,11 +31,13 @@ pub fn install_embedded_fonts(p: &Presentation) {
 /// The font families the slides' text is drawn in (theme fonts resolved, bullet fonts included)
 /// that aren't installed or bundled, sorted, without duplicates (case-insensitive). Names that
 /// start with a dot are macOS hidden system fonts (`.SF NS`); they never appear in a font list
-/// and can't be installed, so they aren't reported.
+/// and can't be installed, so they aren't reported. Nor are a web page's names for the system font
+/// (`-apple-system`), which no computer installs and which draw in the interface font.
 pub fn missing_fonts(p: &Presentation) -> Vec<String> {
     let db = FontDb::global();
     // used_fonts is already free of case-insensitive duplicates.
-    let mut out: Vec<String> = used_fonts(p).into_iter().filter(|f| !f.starts_with('.') && !db.has_family(f)).collect();
+    let mut out: Vec<String> =
+        used_fonts(p).into_iter().filter(|f| !f.starts_with('.') && !deckcraft_fonts::is_css_system_font(f) && !db.has_family(f)).collect();
     out.sort_by_key(|f| f.to_lowercase());
     out
 }

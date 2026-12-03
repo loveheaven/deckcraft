@@ -36,8 +36,10 @@ pub(crate) struct Style {
     pub(crate) size: f64,
     pub(crate) color: Rgba,
     pub(crate) alpha: f64,
-    pub(crate) fake_bold: bool,
-    pub(crate) fake_italic: bool,
+    /// Bold and italic as asked for: a face without them is drawn heavier or slanted
+    /// (per glyph run, by the face it is drawn in).
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
     pub(crate) baseline: f64,
     pub(crate) spacing: f64,
     pub(crate) caps: Caps,
@@ -124,8 +126,6 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
     let bold = r.bold.unwrap_or(false);
     let italic = r.italic.unwrap_or(false);
     let face = FontDb::global().document_face(&family, style_name(bold, italic));
-    let fake_bold = bold && face.weight < 550.0;
-    let fake_italic = italic && !face.italic;
     let size = (r.size.unwrap_or(18.0) * scale).clamp(0.5, 4000.0);
     let (mut color, alpha, gradient) = match &r.fill {
         // The resolved colour carries the fill's transparency (`a:alpha`): it is applied once.
@@ -163,8 +163,8 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
         size,
         color,
         alpha,
-        fake_bold,
-        fake_italic,
+        bold,
+        italic,
         baseline: r.baseline.unwrap_or(0.0),
         spacing: r.spacing.unwrap_or(0.0) * scale,
         caps: r.caps.unwrap_or(Caps::None),
@@ -186,32 +186,54 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
 }
 
 /// The faces to try for a cluster of `slot`/`script` in style `st`, in order: the slot's
-/// typeface, the theme's font for the script (`a:font[@script]`), then the run's Latin face.
+/// typeface, the theme's font for the script (`a:font[@script]`: for East Asian text the
+/// language's, "Hans" for `zh-CN`), the run's Latin face, then for Chinese a complete installed
+/// Chinese face, so a phrase none of the others draws stays in one face.
 pub(crate) fn face_chain(ctx: &Ctx, st: &Style, slot: FontSlot, script: Option<ScriptTag>) -> Vec<Arc<FontFace>> {
     let db = FontDb::global();
-    let mut chain: Vec<Arc<FontFace>> = Vec::with_capacity(3);
-    let mut push = |family: &str| {
-        // Only families that exist: `FontDb::face` would substitute the default face.
+    let mut chain: Vec<Arc<FontFace>> = Vec::with_capacity(4);
+    let add = |chain: &mut Vec<Arc<FontFace>>, f: Arc<FontFace>| {
+        if !chain.iter().any(|c| Arc::ptr_eq(c, &f)) {
+            chain.push(f);
+        }
+    };
+    // Only families that exist (`FontDb::face` would substitute the default face), or an installed
+    // stand-in for an East Asian one (Songti SC for 宋体).
+    let push = |chain: &mut Vec<Arc<FontFace>>, family: &str| {
         if db.has_family(family) {
-            let f = db.face(family, st.style_name);
-            if !chain.iter().any(|c| Arc::ptr_eq(c, &f)) {
-                chain.push(f);
-            }
+            add(chain, db.face(family, st.style_name));
+        } else if let Some(f) = db.installed_cjk_substitute(family, st.style_name) {
+            add(chain, f);
         }
     };
     match slot {
-        FontSlot::EastAsian => st.ea.as_deref().into_iter().for_each(&mut push),
-        FontSlot::ComplexScript => st.cs.as_deref().into_iter().for_each(&mut push),
+        FontSlot::EastAsian => st.ea.as_deref().into_iter().for_each(|f| push(&mut chain, f)),
+        FontSlot::ComplexScript => st.cs.as_deref().into_iter().for_each(|f| push(&mut chain, f)),
         FontSlot::Latin => {}
     }
-    if let Some(sc) = script.and_then(|t| std::str::from_utf8(&t).ok().map(String::from)) {
-        let set = if st.major { &ctx.master.theme.fonts.major } else { &ctx.master.theme.fonts.minor };
-        if let Some(f) = set.script(&sc) {
-            push(f);
+    let set = if st.major { &ctx.master.theme.fonts.major } else { &ctx.master.theme.fonts.minor };
+    let cjk = script.filter(|_| slot == FontSlot::EastAsian).and_then(|t| deckcraft_fonts::cjk_theme_script(st.lang.as_deref(), t));
+    match (cjk, script.and_then(|t| std::str::from_utf8(&t).ok().map(String::from))) {
+        (Some(sc), _) => {
+            if let Some(f) = set.script(sc) {
+                push(&mut chain, f);
+            }
         }
+        (None, Some(sc)) => {
+            if let Some(f) = set.script(&sc) {
+                push(&mut chain, f);
+            }
+        }
+        (None, None) => {}
     }
     if !chain.iter().any(|c| Arc::ptr_eq(c, &st.face)) {
         chain.push(st.face.clone());
+    }
+    for fam in cjk.map(deckcraft_fonts::chinese_default_families).unwrap_or_default() {
+        if db.has_family(fam) {
+            add(&mut chain, db.face(fam, st.style_name));
+            break;
+        }
     }
     chain
 }

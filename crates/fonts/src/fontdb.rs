@@ -51,8 +51,116 @@ pub fn substitutes(family: &str) -> &'static [&'static str] {
         "playfair display" | "merriweather" | "source serif 4" | "source serif pro" => &["Merriweather", "Liberation Serif", "Georgia"],
         "source sans 3" | "source sans pro" => &["Open Sans", "Inter"],
         "impact" | "arial black" => &["Montserrat", "Inter"],
+        _ if is_css_system_font(&f) => &["Helvetica Neue", "Segoe UI", "Noto Sans", "DejaVu Sans", "Inter"],
+        _ => cjk_substitutes(family),
+    }
+}
+
+/// Simplified Chinese serif (宋体 / SimSun's kind).
+const SONG_SC: &[&str] = &["Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", "AR PL UMing CN"];
+/// Simplified Chinese sans (黑体, 微软雅黑, 等线).
+const HEI_SC: &[&str] = &[
+    "PingFang SC",
+    "Microsoft YaHei",
+    "Hiragino Sans GB",
+    "Heiti SC",
+    "STHeiti",
+    "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "Noto Sans SC",
+    "WenQuanYi Micro Hei",
+];
+/// Chinese brush script (楷体).
+const KAI_SC: &[&str] = &["Kaiti SC", "STKaiti", "KaiTi", "AR PL UKai CN", "LXGW WenKai"];
+/// Traditional Chinese serif (新細明體 / PMingLiU's kind).
+const MING_TC: &[&str] = &["Songti TC", "PMingLiU", "MingLiU", "Noto Serif CJK TC", "Source Han Serif TC", "Noto Serif TC", "AR PL UMing TW"];
+/// Traditional Chinese sans (微軟正黑體).
+const HEI_TC: &[&str] = &["PingFang TC", "Microsoft JhengHei", "Heiti TC", "Noto Sans CJK TC", "Source Han Sans TC", "Noto Sans TC"];
+/// Japanese gothic (ＭＳ Ｐゴシック, メイリオ, 游ゴシック).
+const GOTHIC_JP: &[&str] = &["Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "MS PGothic", "Noto Sans CJK JP", "BIZ UDPGothic"];
+/// Japanese mincho (ＭＳ Ｐ明朝, 游明朝).
+const MINCHO_JP: &[&str] = &["Hiragino Mincho ProN", "Yu Mincho", "MS PMincho", "Noto Serif CJK JP", "BIZ UDMincho", "Shippori Mincho"];
+/// Korean (맑은 고딕, 굴림, 바탕).
+const GOTHIC_KR: &[&str] = &["Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "NanumGothic"];
+
+/// `family` with full-width Latin letters and spaces made ordinary ("ＭＳ Ｐゴシック" is "MS Pゴシック")
+/// and lower-cased: how East Asian family names are compared.
+fn fold_width(family: &str) -> String {
+    family
+        .trim()
+        .chars()
+        .map(|c| match c as u32 {
+            0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            0x3000 => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Installed stand-ins, in order, for the Chinese, Japanese and Korean families Windows and Office
+/// documents name ("宋体", "SimSun", "ＭＳ Ｐゴシック"…), under either their English or their own name.
+/// Each list holds the same kind of face (serif, sans, brush) as the font asked for.
+pub fn cjk_substitutes(family: &str) -> &'static [&'static str] {
+    match fold_width(family).as_str() {
+        "宋体" | "simsun" | "新宋体" | "nsimsun" | "华文宋体" | "stsong" | "仿宋" | "fangsong" | "仿宋_gb2312" | "华文仿宋" | "stfangsong"
+        | "华文中宋" | "stzhongsong" | "方正书宋_gbk" | "songti sc" => SONG_SC,
+        "黑体" | "simhei" | "微软雅黑" | "microsoft yahei" | "microsoft yahei ui" | "等线" | "dengxian" | "等线 light" | "dengxian light"
+        | "华文黑体" | "stheiti" | "华文细黑" | "stxihei" | "苹方-简" | "pingfang sc" | "思源黑体" | "source han sans sc" | "方正黑体_gbk" => {
+            HEI_SC
+        }
+        "楷体" | "kaiti" | "楷体_gb2312" | "华文楷体" | "stkaiti" | "方正楷体_gbk" => KAI_SC,
+        "新細明體" | "pmingliu" | "細明體" | "mingliu" | "標楷體" | "dfkai-sb" => MING_TC,
+        "微軟正黑體" | "microsoft jhenghei" | "microsoft jhenghei ui" | "苹方-繁" | "pingfang tc" => HEI_TC,
+        "ms pゴシック" | "ms ゴシック" | "ms pgothic" | "ms gothic" | "ms uiゴシック" | "ms ui gothic" | "メイリオ" | "meiryo" | "meiryo ui"
+        | "游ゴシック" | "yu gothic" | "yu gothic ui" | "游ゴシック体" | "yugothic" => GOTHIC_JP,
+        "ms p明朝" | "ms 明朝" | "ms pmincho" | "ms mincho" | "游明朝" | "yu mincho" | "游明朝体" | "yumincho" => MINCHO_JP,
+        "맑은 고딕" | "malgun gothic" | "굴림" | "gulim" | "돋움" | "dotum" | "바탕" | "batang" | "굴림체" | "gulimche" => GOTHIC_KR,
         _ => &[],
     }
+}
+
+/// The theme's script slot (`a:font[@script]`) for East Asian text in language `lang` (BCP 47,
+/// e.g. `zh-CN`): "Hans", "Hant", "Jpan" or "Hang". Text tagged with another language or none is
+/// taken by its own script: kana Japanese, hangul Korean, Han characters Simplified Chinese.
+pub fn cjk_theme_script(lang: Option<&str>, script: [u8; 4]) -> Option<&'static str> {
+    let lang = lang.map(str::to_ascii_lowercase).unwrap_or_default();
+    let primary = lang.split(['-', '_']).next().unwrap_or("");
+    match primary {
+        "zh" if lang.contains("hant") || ["-tw", "-hk", "-mo"].iter().any(|r| lang.contains(r)) => return Some("Hant"),
+        "zh" => return Some("Hans"),
+        "ja" => return Some("Jpan"),
+        "ko" => return Some("Hang"),
+        _ => {}
+    }
+    match &script {
+        b"Hira" | b"Kana" => Some("Jpan"),
+        b"Hang" => Some("Hang"),
+        b"Hani" | b"Bopo" => Some("Hans"),
+        _ => None,
+    }
+}
+
+/// The installed families Chinese text without an installed font of its own is drawn in, for theme
+/// script `script` ("Hans" or "Hant"): the system's Chinese interface font first, so a phrase keeps
+/// one complete face instead of each character finding its own. Other scripts have none (Japanese
+/// keeps the bundled faces).
+pub fn chinese_default_families(script: &str) -> &'static [&'static str] {
+    match script {
+        "Hans" => HEI_SC,
+        "Hant" => HEI_TC,
+        _ => &[],
+    }
+}
+
+/// A web page's name for "the system's interface font" (`-apple-system`, `BlinkMacSystemFont`,
+/// `system-ui`…), which text copied from a page into a presentation keeps as its font. No computer
+/// has a font by that name; it is drawn in this computer's interface font (or one like it).
+pub fn is_css_system_font(family: &str) -> bool {
+    matches!(
+        family.trim().trim_matches(['"', '\'']).to_ascii_lowercase().as_str(),
+        "-apple-system" | "blinkmacsystemfont" | "system-ui" | "ui-sans-serif" | "-webkit-system-font" | "sans-serif"
+    )
 }
 
 /// Families that are monospaced: when not installed, documents keep a monospaced substitute
@@ -184,6 +292,8 @@ pub struct FontFace {
     /// the typographic one: "Segoe UI Semibold" / "Regular" for Segoe UI Semibold. Documents name
     /// fonts this way.
     pub legacy: Option<(String, String)>,
+    /// The family's names in other languages ("微软雅黑" for Microsoft YaHei), which find it too.
+    pub aliases: Vec<String>,
     /// usWeightClass-style weight (400 = regular).
     pub weight: f32,
     pub italic: bool,
@@ -276,6 +386,11 @@ impl std::fmt::Debug for FontFace {
 }
 
 impl FontFace {
+    /// Is `family` one of the family's names in another language?
+    pub fn has_alias(&self, family: &str) -> bool {
+        self.aliases.iter().any(|a| a.eq_ignore_ascii_case(family))
+    }
+
     pub fn data(&self) -> &[u8] {
         match &self.bytes {
             FontBytes::Static(b) => b,
@@ -608,6 +723,23 @@ fn face_names(f: &skrifa::FontRef<'_>) -> Option<(String, String)> {
     Some((family, style))
 }
 
+/// The face's family names in other languages (`name` IDs 16 and 1 in every language), other than
+/// the names in `known`: "微软雅黑" for Microsoft YaHei, "游ゴシック" for Yu Gothic. A document
+/// written on a computer in that language names the font so.
+fn alias_names(f: &skrifa::FontRef<'_>, known: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME] {
+        for s in f.localized_strings(id) {
+            let s = s.to_string().trim().to_string();
+            let seen = known.iter().any(|k| k.eq_ignore_ascii_case(&s)) || out.iter().any(|k| k.eq_ignore_ascii_case(&s));
+            if !s.is_empty() && !seen {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
 /// A face's Windows (GDI) family and style (`name` IDs 1 and 2) when that family differs from the
 /// typographic `family`.
 fn legacy_names(f: &skrifa::FontRef<'_>, family: &str) -> Option<(String, String)> {
@@ -768,11 +900,13 @@ fn make_face(bytes: FontBytes, index: u32, family: String, style: String, coords
         .or(axis(b"slnt").map(|v| v.abs() > 0.1))
         .unwrap_or(!matches!(a.style, skrifa::attribute::Style::Normal) || style_italic(&style));
     let legacy = if coords.is_empty() { legacy_names(&f, &family) } else { instance_legacy_names(&family, &style) };
+    let aliases = alias_names(&f, &[family.as_str(), legacy.as_ref().map_or("", |(l, _)| l.as_str())]);
     Some(FontFace {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         family,
         style,
         legacy,
+        aliases,
         weight,
         italic,
         upem: m.units_per_em.max(1) as f64,
@@ -1105,10 +1239,19 @@ impl FontDb {
         if let Some(twin) = office_twin(family) {
             return self.face(twin, style);
         }
-        if is_monospace_family(family) {
+        if is_monospace_family(family) || is_css_system_font(family) {
             return self.face(family, style);
         }
+        if let Some(f) = self.installed_cjk_substitute(family, style) {
+            return f;
+        }
         self.face(MISSING_FONT_FAMILY, style)
+    }
+
+    /// The first installed (or bundled) stand-in for a Chinese, Japanese or Korean family that
+    /// isn't installed ([`cjk_substitutes`]): Songti SC for 宋体 on a Mac.
+    pub fn installed_cjk_substitute(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+        cjk_substitutes(family).iter().find(|s| self.has_family(s)).map(|s| self.face(s, style))
     }
 
     fn try_family(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
@@ -1151,9 +1294,9 @@ impl FontDb {
     }
 
     pub(crate) fn is_loaded(&self, family: &str) -> bool {
-        self.read_faces()
-            .iter()
-            .any(|f| f.family.eq_ignore_ascii_case(family) || f.legacy.as_ref().is_some_and(|(lf, _)| lf.eq_ignore_ascii_case(family)))
+        self.read_faces().iter().any(|f| {
+            f.family.eq_ignore_ascii_case(family) || f.legacy.as_ref().is_some_and(|(lf, _)| lf.eq_ignore_ascii_case(family)) || f.has_alias(family)
+        })
     }
 
     /// A variable font's axes: (tag, name, min, default, max), empty for static fonts.
@@ -1213,6 +1356,10 @@ impl FontDb {
         }
         let faces = self.read_faces();
         let mut cands: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.family.eq_ignore_ascii_case(family)).collect();
+        if cands.is_empty() {
+            // The family's name in another language ("微软雅黑"): the same faces.
+            cands = faces.iter().filter(|f| f.has_alias(family)).collect();
+        }
         let ns = norm(style);
         if cands.is_empty() {
             // A Windows family name ("Segoe UI Semibold", "Arial Black"): its faces, matched by

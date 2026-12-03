@@ -2193,3 +2193,95 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
 }
+
+/// A deck whose theme gives Simplified Chinese and Japanese their own fonts (`a:font[@script]`,
+/// bundled faces so every machine has them) and no East Asian typeface, with one run of `text`
+/// in language `lang`.
+fn cjk_setup(text: &str, lang: &str, bold: bool) -> (Presentation, Shape) {
+    let (mut p, mut sh) = setup(text, 2000.0, 300.0);
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    for set in [&mut master.theme.fonts.minor, &mut master.theme.fonts.major] {
+        set.ea.clear();
+        set.scripts = vec![
+            deckcraft_model::theme::ScriptFont { script: "Hans".into(), typeface: "BIZ UDPGothic".into() },
+            deckcraft_model::theme::ScriptFont { script: "Jpan".into(), typeface: "Shippori Mincho".into() },
+        ];
+    }
+    for para in &mut sh.text.as_mut().unwrap().paragraphs {
+        for r in &mut para.runs {
+            r.props.lang = Some(lang.into());
+            r.props.font_ea = None;
+            r.props.bold = Some(bold);
+        }
+    }
+    (p, sh)
+}
+
+/// The faces the characters of `l` are drawn in, by character.
+fn faces_by_char(l: &TextLayout) -> Vec<(char, String)> {
+    l.runs.iter().flat_map(|r| r.cells.iter().map(move |(_, c)| (*c, r.face.family.clone()))).collect()
+}
+
+/// Han characters take the theme's font for the run's language: "Hans" for Chinese, "Jpan" for
+/// Japanese; the theme has no "Hani" slot.
+#[test]
+fn han_characters_take_the_theme_font_of_their_language() {
+    let db = FontDb::global();
+    if !db.has_family("BIZ UDPGothic") || !db.has_family("Shippori Mincho") {
+        return;
+    }
+    for (lang, want) in [("zh-CN", "BIZ UDPGothic"), ("ja-JP", "Shippori Mincho")] {
+        let (p, sh) = cjk_setup("中文", lang, false);
+        let l = lay(&p, &sh, 2000.0, 300.0);
+        assert!(faces_by_char(&l).iter().all(|(_, f)| f == want), "{lang}: {:?}", faces_by_char(&l));
+    }
+}
+
+/// A space, digits and ASCII punctuation beside Chinese are drawn in the Latin face, as
+/// PowerPoint draws them, not in the Chinese face (whose space is far wider).
+#[test]
+fn ascii_beside_chinese_takes_the_latin_face() {
+    let db = FontDb::global();
+    if !db.has_family("BIZ UDPGothic") {
+        return;
+    }
+    let (p, sh) = cjk_setup("中文 abc 35", "zh-CN", false);
+    let l = lay(&p, &sh, 2000.0, 300.0);
+    let faces = faces_by_char(&l);
+    let latin = &faces.iter().find(|(c, _)| *c == 'a').unwrap().1;
+    assert_ne!(latin, "BIZ UDPGothic");
+    for (c, f) in &faces {
+        assert_eq!(f == "BIZ UDPGothic", !c.is_ascii(), "{c:?} drawn with {f}");
+    }
+}
+
+/// Bold Chinese or Japanese drawn in a face with no bold is drawn heavier, though the run's Latin
+/// face has a bold: the stroke follows the face each run is drawn in.
+#[test]
+fn bold_text_in_a_face_without_bold_is_drawn_heavier() {
+    let db = FontDb::global();
+    if !db.has_family("Shippori Mincho") || db.face("Shippori Mincho", "Bold").weight >= 550.0 {
+        return;
+    }
+    let (p, sh) = cjk_setup("中文abc", "ja-JP", true);
+    let l = lay(&p, &sh, 2000.0, 300.0);
+    for r in l.runs.iter().filter(|r| !r.cells.is_empty()) {
+        assert_eq!(r.fake_bold, r.face.weight < 550.0, "{} (weight {})", r.face.family, r.face.weight);
+    }
+    assert!(l.runs.iter().any(|r| r.face.family == "Shippori Mincho" && r.fake_bold));
+}
+
+/// Chinese text no named font draws stays in one complete Chinese face when one is installed,
+/// instead of each character taking the first loaded face that has it.
+#[test]
+fn chinese_without_a_font_of_its_own_stays_in_one_face() {
+    let db = FontDb::global();
+    let Some(want) = deckcraft_fonts::chinese_default_families("Hans").iter().find(|f| db.has_family(f)) else { return };
+    let (mut p, sh) = cjk_setup("实现剖析的架构与运行时", "zh-CN", false);
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.theme.fonts.minor.scripts.clear();
+    master.theme.fonts.major.scripts.clear();
+    let l = lay(&p, &sh, 2000.0, 300.0);
+    let faces = faces_by_char(&l);
+    assert!(faces.iter().all(|(_, f)| f.eq_ignore_ascii_case(want) || db.face(want, "Regular").family == *f), "{faces:?}");
+}

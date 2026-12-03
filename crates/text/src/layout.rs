@@ -691,8 +691,10 @@ fn new_run(cell: &Cell, st: &Style, face: &Arc<FontFace>, para: usize, pos: &Cel
         color: st.color,
         glyphs: vec![],
         cells: vec![],
-        fake_bold: st.fake_bold,
-        fake_italic: st.fake_italic,
+        // By the face the run is drawn in, which may not be the style's own (a fallback for
+        // characters it lacks): a bold run needs a heavier stroke in a face with no bold.
+        fake_bold: st.bold && face.weight < 550.0,
+        fake_italic: st.italic && !face.italic,
         outline: st.outline,
         para,
         chars: (pos.ci, pos.ci + 1),

@@ -178,12 +178,16 @@ fn shape_cells(
     // A face per grapheme cluster (never split between faces).
     let mut char_face = vec![0usize; n];
     let mut chains: HashMap<(usize, FontSlot, Option<ScriptTag>), Vec<Arc<FontFace>>> = HashMap::new();
-    let mut prev: Option<Arc<FontFace>> = None;
+    let mut prev: Option<(Arc<FontFace>, FontSlot)> = None;
     for &(a, b) in &graphemes {
         let Some(cluster) = chars.get(a..b) else { continue };
         let si = char_style.get(a).copied().unwrap_or(0);
         let Some(st) = styles.get(si) else { continue };
         let (sc, slot) = scripts.get(a).copied().unwrap_or((None, FontSlot::Latin));
+        // ASCII (spaces, digits, punctuation) is drawn in the Latin typeface even beside East
+        // Asian text, as PowerPoint draws it: a space after Chinese is a Latin space, not the
+        // half-em one of a Chinese font.
+        let (sc, slot) = if slot == FontSlot::EastAsian && cluster.iter().all(char::is_ascii) { (None, FontSlot::Latin) } else { (sc, slot) };
         // Spaces, digits and punctuation stay in the face of the text before them when it can
         // draw them, so a phrase isn't cut into items at every space; not in a symbol font
         // (`a:sym`), which PowerPoint uses for the symbol codes alone (Wingdings' space is about
@@ -212,8 +216,9 @@ fn shape_cells(
         };
         let face = match (sym_face, prev.as_ref()) {
             (Some(f), _) => f,
-            (None, Some(p))
+            (None, Some((p, p_slot)))
                 if neutral
+                    && *p_slot == slot
                     && !p.is_color()
                     && !is_symbol_font(&p.family)
                     && deckcraft_fonts::covers_cluster(p, cluster)
@@ -230,7 +235,7 @@ fn shape_cells(
         for f in char_face.get_mut(a..b).into_iter().flatten() {
             *f = fi;
         }
-        prev = Some(face);
+        prev = Some((face, slot));
     }
     let mut cells: Vec<Cell> = (0..n)
         .map(|i| Cell {
